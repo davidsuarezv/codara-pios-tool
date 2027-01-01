@@ -1,7 +1,8 @@
 """Source Checker: the page. All the checking happens in checks.py."""
+import pandas as pd
 import streamlit as st
 
-from checks import STALE_DAYS, check_source, describe_gap
+from checks import STALE_DAYS, check_source, describe_gap, register_row
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -29,20 +30,14 @@ def show_robots(allowed, what):
         show("amber", f"robots.txt couldn't be read for the {what}. Check the site's terms manually.")
 
 
-st.title("Source Checker")
-st.write("Paste a public source's URL (a homepage, section page or feed) to check whether it can be collected reliably")
-url = st.text_input("URL")
-
-if url:
-    with st.spinner("Checking the source..."):
-        r = run_checks(url)
-
+def show_report(r):
+    """Draw the report card for one checked source."""
     # ----- Verdict first -----
     st.subheader(f"Verdict: {r['verdict']}")
     show(r["verdict_colour"], r["verdict_reason"])
 
     if r["error"]:
-        st.stop()
+        return
 
     # ----- Basic checks -----
     st.subheader("Basic checks")
@@ -68,7 +63,7 @@ if url:
         show("red", f"Very slow: responded in {r['seconds']:.2f} s.")
 
     st.info(f"Content type: {r['content_type']}")
-    if "xml" not in r["content_type"]:
+    if "xml" not in r["content_type"] and r["status_code"] == 200:
         st.info(f"Page language: {r['page_language'] or 'not declared'}")
     if r["final_url"].rstrip("/") != r["input_url"].rstrip("/"):
         st.caption(f"Final URL after redirects: {r['final_url']}")
@@ -81,10 +76,14 @@ if url:
 
     # ----- Feed -----
     st.subheader("Feed")
+    if r["status_code"] != 200:
+        show("amber", "Not checked: the page didn't load, so its feed couldn't be looked for. "
+                      "If you know the feed URL, paste it here to analyse it.")
+        return
     if not r["feed_url"]:
         show("amber", "No feed found automatically. Check the site for an RSS page; "
                       "if it has one, paste the feed URL here to analyse it.")
-        st.stop()
+        return
 
     feed = r["feed"]
     show("green", f"Feed found ({r['feed_found_how']}): {r['feed_url']}")
@@ -127,3 +126,42 @@ if url:
         show("green", "No duplicate items.")
     else:
         show("amber", f"{feed['duplicates']} duplicate item(s) (same link appears more than once).")
+
+
+st.title("Source Checker")
+st.write("Paste a public source's URL (a homepage, section page or feed) to check whether it can be collected reliably")
+url = st.text_input("URL").strip()
+
+# The register lives in this visitor's session: one row per URL, newest check wins.
+if "register" not in st.session_state:
+    st.session_state.register = {}
+register = st.session_state.register
+
+if url:
+    with st.spinner("Checking the source..."):
+        r = run_checks(url)
+    show_report(r)
+
+    # Add (or update) this source in the register, keeping any notes already written
+    notes = register[url]["Notes"] if url in register else ""
+    register[url] = {**register_row(r), "Notes": notes}
+
+    st.subheader("Notes")
+    register[url]["Notes"] = st.text_area(
+        "Your notes on this source (e.g. terms of use, who to ask for access). Saved in the register.",
+        value=notes, key=f"notes_{url}")
+
+# ----- Register -----
+st.divider()
+st.header("Register")
+if not register:
+    st.caption("Every source you check is added here, so you can download the list as a CSV.")
+else:
+    table = pd.DataFrame(list(register.values())).convert_dtypes()  # keeps counts as 20, not 20.0
+    st.caption(f"{len(table)} source(s) checked in this session. The register clears when you "
+               "close or refresh the page, so download it to keep it.")
+    st.dataframe(table, hide_index=True)
+    st.download_button("Download register (CSV)",
+                       data=table.to_csv(index=False).encode("utf-8-sig"),  # utf-8-sig so Excel shows accents
+                       file_name="source_register.csv", mime="text/csv")
+

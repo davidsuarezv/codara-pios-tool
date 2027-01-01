@@ -186,8 +186,11 @@ def robots_allows(url):
     response, _ = fetch(robots_url, timeout=PROBE_TIMEOUT)
     if response is None:
         return None
-    if response.status_code == 404:
-        return True  # no robots.txt means no restrictions
+    # The robots.txt standard (RFC 9309): a 4xx answer (404, 403...) means there are no
+    # usable rules, so no restrictions. Anything else that isn't 200 (a 5xx server error,
+    # 429 "too many requests") is reported as unknown, to check manually.
+    if 400 <= response.status_code < 500 and response.status_code != 429:
+        return True
     if response.status_code != 200:
         return None
 
@@ -202,6 +205,11 @@ def decide_verdict(r):
     """Turn all the checks into one verdict. Returns (verdict, colour, reason)."""
     if r["error"]:
         return "Unusable", "red", f"The site can't be reached. {r['error']}"
+    if r["status_code"] in (401, 403):
+        return ("Blocked: needs permission or another route", "red",
+                f"The site is up but refuses automated requests ({r['status_code']} {r['status_reason']}). "
+                "Many sites block tools like this one: ask the site for access, or if it has a feed, "
+                "paste the feed URL here.")
     if r["status_code"] != 200:
         return "Unusable", "red", f"The server answers {r['status_code']} instead of the page."
 
@@ -227,6 +235,36 @@ def decide_verdict(r):
     if r["page_allowed"] is None:
         reason += " robots.txt couldn't be read, so check the site's terms too."
     return "Needs a scraper", "amber", reason
+
+
+# ---------- Register ----------
+
+def yes_no(value):
+    return {True: "yes", False: "no", None: "unknown"}[value]
+
+
+def register_row(r):
+    """Flatten one check's results into one row of the register (and of the CSV)."""
+    feed = r["feed"] or {}
+    gap = feed.get("median_gap_hours")
+    return {
+        "Checked (UTC)": r["checked_at"].strftime("%Y-%m-%d %H:%M"),
+        "URL": r["input_url"],
+        "Verdict": r["verdict"],
+        "Reason": r["verdict_reason"],
+        "Status code": r["status_code"],
+        "HTTPS": yes_no(r["https"]),
+        "Response time (s)": round(r["seconds"], 2) if r["seconds"] is not None else None,
+        "Language": r["feed_language"] or r["page_language"],
+        "Feed URL": r["feed_url"],
+        "Items in feed": feed.get("count"),
+        "Newest item": feed["newest"].strftime("%Y-%m-%d") if feed.get("newest") else None,
+        "Days since newest item": feed.get("age_days"),
+        "Update frequency": describe_gap(gap) if gap is not None else None,
+        "Duplicates": feed.get("duplicates"),
+        "robots.txt: page": yes_no(r["page_allowed"]),
+        "robots.txt: feed": yes_no(r["feed_allowed"]) if r["feed_url"] else None,
+    }
 
 
 # ---------- Everything together ----------
@@ -263,7 +301,8 @@ def check_source(url):
         r["seconds"] = response.elapsed.total_seconds()
         r["https"] = response.url.startswith("https://")
         r["content_type"] = response.headers.get("Content-Type", "unknown")
-        r["page_language"] = page_language(response)
+        if response.status_code == 200:  # an error page's language says nothing about the source
+            r["page_language"] = page_language(response)
         r["page_allowed"] = robots_allows(response.url)
 
         if response.status_code == 200:
