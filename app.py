@@ -100,7 +100,7 @@ def show_report(r):
     if age is None:
         show("red", "Items have no dates, so freshness can't be checked.")
     elif age == 0:
-        show("green", "Up to date: newest item is from today.")
+        show("green", "Up to date: newest item is less than a day old.")
     elif age <= 7:
         show("green", f"Up to date: newest item is {age} day(s) old.")
     elif age <= STALE_DAYS:

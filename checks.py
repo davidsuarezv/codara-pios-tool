@@ -167,6 +167,8 @@ def analyse_feed(parsed):
 
 
 def describe_gap(hours):
+    if hours < 1 / 60:  # most items share the same publish time (e.g. a daily bulletin like the BOE)
+        return "in batches (many items published at the same time)"
     if hours < 1:
         return "several items per hour"
     if hours < 48:
